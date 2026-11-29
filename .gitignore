@@ -1,0 +1,38 @@
+# ── Python ──
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# ── Jupyter ──
+.ipynb_checkpoints/
+
+# ── OS ──
+.DS_Store
+Thumbs.db
+
+# ── IDE / tooling caches ──
+.vscode/
+.idea/
+.cache/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.tox/
+
+# ── Generated outputs (reproducible by re-running the pipelines) ──
+dunnhumby/processed/
+dunnhumby/artifacts/
+scripts/artifacts/
+btyd_analysis/*.parquet
+btyd_analysis/*.png
+btyd_analysis/*.json
+btyd_analysis/*.log
+btyd_analysis/BTYD_Library_Comparison_Report.md
+btyd_analysis/pymc_api_notes.txt
+
+# survival-analysis-intro regenerated outputs
+survival-analysis-intro/outputs/
