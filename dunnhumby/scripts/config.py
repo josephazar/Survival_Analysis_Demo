@@ -1,8 +1,12 @@
 """Shared configuration for the Dunnhumby survival analysis pipeline."""
 from pathlib import Path
+import sys
+
+# Shared daily-clock and forecasting helpers live in the repository scripts folder.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 
 ROOT = Path(__file__).resolve().parent.parent
-# Parent of the repo clone: raw data and final deliverables live in a `data/`
+# Parent of the repo clone: raw files live in a `data/`
 # folder NEXT TO the repository (kept out of version control by location).
 WORKSPACE_DIR = ROOT.parent.parent
 
@@ -15,8 +19,7 @@ ARTIFACTS_DIR.mkdir(exist_ok=True, parents=True)
 
 SYNTHETIC_EPOCH = "2017-01-01"
 MAX_DAY = 711
-# Chosen via churn-window analysis (Kneedle elbow = 16d -> nearest candidate = 14d).
-# See artifacts/churn_window/summary.json for rationale.
+# Fixed two-week operational allowance, not a claim about permanent loss.
 CHURN_WINDOW = 14
 RANDOM_STATE = 42
 

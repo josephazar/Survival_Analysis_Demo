@@ -1,41 +1,4 @@
-"""Stage 03 — Landmark-based household feature engineering.
-
-Design: a **landmark analysis**, which structurally rules out the two classic
-leakage traps in churn feature engineering — (a) features that embed the
-survival target itself (e.g. `recency_ratio = duration / T_days`, where
-duration IS the y-axis), and (b) recency windows anchored at the end of the
-observation period, which encode whether the household had already stopped
-shopping (i.e. the label).
-
-    - Pick a landmark day t0 (default: 500, leaving 211 days of follow-up).
-    - Keep only households that are *alive at t0* — i.e. had a basket in
-      (t0 - CHURN_WINDOW, t0].
-    - All features use transactions on DAY <= t0. Zero contamination from
-      post-landmark behaviour.
-    - Survival target is measured from t0:
-        event_observed = 1 if the household is inactive for more than
-          CHURN_WINDOW days before MAX_DAY is reached.
-        event_time = (last_basket_overall + CHURN_WINDOW) - t0     if event=1
-                   = MAX_DAY - t0                                  if censored
-      i.e. the event *is declared* when the inactivity threshold is crossed,
-      not when the last basket occurred — otherwise event and censoring times
-      sit on misaligned time axes.
-
-Churn here is *terminal* inactivity: the event is the start of the lapse that
-never ends within the data, judged at MAX_DAY. A household with a long
-mid-follow-up gap that later returns is not an event. This matches the
-retention-business question ("has this customer left for good?") but it is
-not a first-passage definition — S(t) reads "probability the terminal lapse
-has not begun", not "probability of never having a >window gap".
-
-Non-landmark (full-window) features are still emitted separately for the
-BTYD benchmark and exploratory uses, clearly labelled `household_features_full.parquet`.
-
-Outputs:
-    processed/household_features_landmark.parquet    # for Stage 06 survival
-    processed/household_features_full.parquet        # pre-existing, for BTYD / CLV
-    artifacts/features/leakage_report.json           # correlation sanity check
-"""
+"""Build the day-500 first-lapse backtest and a separate, label-free day-711 snapshot."""
 from __future__ import annotations
 
 import json
@@ -50,46 +13,11 @@ OUT = ARTIFACTS_DIR / "features"
 OUT.mkdir(exist_ok=True, parents=True)
 
 
-# ---------- Survival target (correct event times, landmark-anchored) -------
-def compute_survival_target(baskets: pd.DataFrame, t0: int, max_day: int, window: int) -> pd.DataFrame:
-    """Return household_key + event_time (days from t0) + event_observed.
+from lapse import first_lapse
 
-    A household is eligible if its LAST pre-t0 basket is within `window` days of t0
-    (i.e. they are still "alive" at t0 under the inactivity-based churn definition).
 
-    Event time convention (the fix for the review P1):
-        churned:   L_overall + window - t0   (the day the churn was DECLARED)
-        censored:  max_day   - t0            (censored at the study end)
-    """
-    pre = baskets.loc[baskets["DAY"] <= t0, ["household_key", "DAY"]]
-    last_pre = pre.groupby("household_key")["DAY"].max().rename("last_pre_t0")
-
-    # Alive-at-t0 filter. Use `>= t0 - window` (not strictly >), because churn
-    # is defined as inactivity *strictly greater than* CHURN_WINDOW days — so
-    # a household whose last pre-t0 basket is exactly `t0 - window` has 14 days
-    # of inactivity at t0, which is NOT > window and therefore still alive.
-    alive_hh = last_pre[last_pre >= t0 - window].index
-
-    # Overall last basket (<=MAX_DAY) for each alive household
-    last_overall = (
-        baskets[baskets["household_key"].isin(alive_hh)]
-        .groupby("household_key")["DAY"].max().rename("last_overall")
-    )
-    out = pd.DataFrame(last_overall).join(last_pre, how="left")
-    out["gap_to_end"] = max_day - out["last_overall"]
-    out["event_observed"] = (out["gap_to_end"] > window).astype(int)
-    out["event_day"] = np.where(
-        out["event_observed"] == 1,
-        out["last_overall"] + window,
-        max_day,
-    )
-    # Boundary case: a household whose last basket is exactly t0 - window and
-    # never returns has its churn declared exactly AT t0 (event_time 0). It is
-    # in the cohort (alive at t0 under the strict-inequality definition), so we
-    # clip its event time to the smallest positive duration rather than drop it.
-    out["event_time"] = (out["event_day"] - t0).clip(lower=1)  # strictly positive
-    out = out.reset_index()
-    return out[["household_key", "event_time", "event_observed", "last_pre_t0", "last_overall"]]
+def compute_survival_target(baskets, t0, max_day, window):
+    return first_lapse(baskets, "household_key", "DAY", t0, max_day, window)
 
 
 # ---------- Feature blocks (all computed from DAY <= t0) -------------------
@@ -206,12 +134,8 @@ def promo_responsiveness_pre(baskets: pd.DataFrame, campaigns: pd.DataFrame,
 def department_mix_pre(tx: pd.DataFrame, products: pd.DataFrame, t0: int) -> pd.DataFrame:
     t = tx[tx["DAY"] <= t0].merge(products[["PRODUCT_ID", "DEPARTMENT"]], on="PRODUCT_ID", how="left")
     t["DEPARTMENT"] = t["DEPARTMENT"].fillna("UNKNOWN")
-    top_depts = (
-        t.groupby("DEPARTMENT")["SALES_VALUE"].sum()
-        .sort_values(ascending=False)
-        .head(5)
-        .index.tolist()
-    )
+    # A fixed taxonomy keeps the columns stable across scoring dates.
+    top_depts = ["GROCERY", "DRUG GM", "PRODUCE", "MEAT", "MEAT-PCKGD"]
     t["DEPT_GRP"] = np.where(t["DEPARTMENT"].isin(top_depts), t["DEPARTMENT"], "OTHER")
     spend_by_dept = t.groupby(["household_key", "DEPT_GRP"])["SALES_VALUE"].sum().unstack(fill_value=0.0)
     total = spend_by_dept.sum(axis=1)
@@ -222,49 +146,15 @@ def department_mix_pre(tx: pd.DataFrame, products: pd.DataFrame, t0: int) -> pd.
     return shares.join(hhi).join(unique_depts).reset_index()
 
 
-def demographic_features(demographics: pd.DataFrame) -> pd.DataFrame:
-    d = demographics.copy()
-    age_map = {"19-24": 1, "25-34": 2, "35-44": 3, "45-54": 4, "55-64": 5, "65+": 6, "Unknown": np.nan}
-    income_map = {
-        "Under 15K": 1, "15-24K": 2, "25-34K": 3, "35-49K": 4,
-        "50-74K": 5, "75-99K": 6, "100-124K": 7, "125-149K": 8,
-        "150-174K": 9, "175-199K": 10, "200-249K": 11, "250K+": 12,
-        "Unknown": np.nan,
-    }
-    size_map = {"1": 1, "2": 2, "3": 3, "4": 4, "5+": 5, "Unknown": np.nan}
-    d["age_ord"] = d["AGE_DESC"].map(age_map).fillna(-1)
-    d["income_ord"] = d["INCOME_DESC"].map(income_map).fillna(-1)
-    d["hh_size_ord"] = d["HOUSEHOLD_SIZE_DESC"].map(size_map).fillna(-1)
-    d["homeowner_flag"] = (d["HOMEOWNER_DESC"].str.strip().str.lower() == "homeowner").astype(int)
-    d["kids_flag"] = (~d["KID_CATEGORY_DESC"].isin(["None/Unknown", "Unknown"])).astype(int)
-    return d[["household_key", "HAS_DEMOGRAPHICS", "age_ord", "income_ord", "hh_size_ord",
-              "homeowner_flag", "kids_flag",
-              "AGE_DESC", "INCOME_DESC", "HH_COMP_DESC", "HOUSEHOLD_SIZE_DESC",
-              "KID_CATEGORY_DESC", "MARITAL_STATUS_CODE", "HOMEOWNER_DESC"]]
-
-
-# ---------- Legacy full-window feature matrix (retained for BTYD / EDA) ----
-def build_full_window_features(baskets: pd.DataFrame, tx: pd.DataFrame,
-                               products: pd.DataFrame, demographics: pd.DataFrame,
-                               campaigns: pd.DataFrame, coupon_redempt: pd.DataFrame,
-                               campaign_desc: pd.DataFrame) -> pd.DataFrame:
-    """Original whole-window feature set. Kept for BTYD benchmark & scorecard joins,
-    NOT for the survival model. Only exposes 'safe' summary stats here."""
-    b = baskets.sort_values(["household_key", "DAY"]).copy()
-    b["prev_day"] = b.groupby("household_key")["DAY"].shift(1)
-    b["gap"] = b["DAY"] - b["prev_day"]
-    agg = b.groupby("household_key").agg(
-        first_day=("DAY", "min"),
-        last_day=("DAY", "max"),
-        n_baskets=("BASKET_ID", "nunique"),
-        total_spend=("SALES_VALUE", "sum"),
-        avg_spend=("SALES_VALUE", "mean"),
-        total_qty=("QUANTITY", "sum"),
-    ).reset_index()
-    agg["T_days"] = MAX_DAY - agg["first_day"] + 1
-    agg["days_since_last"] = MAX_DAY - agg["last_day"]
-    agg["duration"] = agg["last_day"] - agg["first_day"]
-    return agg
+def snapshot(baskets, tx, products, campaigns, coupons, descriptions, day):
+    # No dated demographic history: do not assume today's demographics were known earlier.
+    base = rfm_and_gaps_pre(baskets, day)
+    base = base[base["days_inactive_at_t0"] <= CHURN_WINDOW].copy()
+    for block in (basket_composition_pre(baskets, tx, day),
+                  promo_responsiveness_pre(baskets, campaigns, coupons, descriptions, day),
+                  department_mix_pre(tx, products, day)):
+        base = base.merge(block, on="household_key", how="left", validate="one_to_one")
+    return base.fillna(0)
 
 
 def main():
@@ -278,7 +168,6 @@ def main():
     tx = pd.read_parquet(PROCESSED_DIR / "transactions.parquet",
                           columns=["household_key", "PRODUCT_ID", "SALES_VALUE", "DAY"])
     products = pd.read_parquet(PROCESSED_DIR / "product.parquet")
-    demographics = pd.read_parquet(PROCESSED_DIR / "demographics.parquet")
     campaigns = pd.read_parquet(PROCESSED_DIR / "campaign_exposure.parquet")
     coupon_redempt = pd.read_parquet(PROCESSED_DIR / "coupon_redempt.parquet")
 
@@ -292,37 +181,11 @@ def main():
     print(f"[event rate]  {target['event_observed'].mean() * 100:.2f}%")
     print(f"[event_time]  min={target['event_time'].min()}  median={target['event_time'].median():.0f}  max={target['event_time'].max()}")
 
-    # --- Pre-landmark features ----------------------------------------------
-    rfm = rfm_and_gaps_pre(baskets, LANDMARK_DAY)
-    comp = basket_composition_pre(baskets, tx, LANDMARK_DAY)
-    promo = promo_responsiveness_pre(baskets, campaigns, coupon_redempt, campaign_desc, LANDMARK_DAY)
-    dept = department_mix_pre(tx, products, LANDMARK_DAY)
-    demo = demographic_features(demographics)
-
-    features = (target
-                .merge(rfm, on="household_key", how="left")
-                .merge(comp, on="household_key", how="left")
-                .merge(promo, on="household_key", how="left")
-                .merge(dept, on="household_key", how="left")
-                .merge(demo, on="household_key", how="left"))
-
-    # NaN handling
-    for col in ["last_gap_pre", "avg_gap_pre", "median_gap_pre", "std_gap_pre", "p90_gap_pre", "std_spend_pre"]:
-        if col in features.columns:
-            features[col] = features[col].fillna(0)
-    fill_neutral = {"spend_trend_pre_t0": 1.0, "basket_trend_pre_t0": 1.0}
-    for col, v in fill_neutral.items():
-        if col in features.columns:
-            features[col] = features[col].fillna(v)
-
+    inputs = baskets, tx, products, campaigns, coupon_redempt, campaign_desc
+    features = target.merge(snapshot(*inputs, LANDMARK_DAY), on="household_key", validate="one_to_one")
+    assert len(features) == len(target)
     features.to_parquet(PROCESSED_DIR / "household_features_landmark.parquet", index=False)
-    print(f"\n[landmark features] shape={features.shape}")
-
-    # --- Full-window features (for BTYD, CLV benchmark, scorecard join) -----
-    full_feats = build_full_window_features(baskets, tx, products, demographics,
-                                             campaigns, coupon_redempt, campaign_desc)
-    full_feats.to_parquet(PROCESSED_DIR / "household_features_full.parquet", index=False)
-    print(f"[full-window features] shape={full_feats.shape}")
+    snapshot(*inputs, MAX_DAY).to_parquet(PROCESSED_DIR / "household_features_today.parquet", index=False)
 
     # --- Leakage sanity check ----------------------------------------------
     # Correlations between every candidate feature and the target time/event.
@@ -343,7 +206,7 @@ def main():
         },
         "top_abs_corr_with_event_time": corr_time.head(10).round(4).to_dict(),
         "top_abs_corr_with_event_observed": corr_event.head(10).round(4).to_dict(),
-        # Threshold matches tests/test_leakage_and_smoke.py — one source of truth.
+        # Diagnostic only: time provenance is the safeguard.
         "features_with_abs_corr_gt_0p70": [
             c for c in num_cols
             if abs(features[c].corr(features["event_observed"])) > 0.70
@@ -355,9 +218,9 @@ def main():
     print(f"\n[leakage report] top 5 |corr| with event_observed:")
     print(corr_event.head(5).round(4).to_string())
     print(f"\n[leakage report] features with |corr| > 0.70: {leakage_report['features_with_abs_corr_gt_0p70']}")
-    print(f"\n[outputs]")
+    print("\n[outputs]")
     print(f"  {PROCESSED_DIR / 'household_features_landmark.parquet'}")
-    print(f"  {PROCESSED_DIR / 'household_features_full.parquet'}")
+    print(f"  {PROCESSED_DIR / 'household_features_today.parquet'}")
     print(f"  {OUT / 'leakage_report.json'}")
 
 

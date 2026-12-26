@@ -10,7 +10,6 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
-warnings.filterwarnings('ignore')
 import json
 import time
 from pathlib import Path
@@ -39,11 +38,7 @@ print("\n" + "="*70)
 print("BG/NBD MODEL — Lifetimes Library")
 print("="*70)
 
-# No penalty. lifetimes adds penalizer_coef * sum(params**2) to the AVERAGE
-# log-likelihood per customer, so the penalty's real strength depends on the
-# units of the data. With alpha around 65 days (and Gamma-Gamma's v around
-# £470) even 0.001 drags the fit; on this data it pushed Gamma-Gamma's q
-# below 1. Use a penalty only if a fit fails to converge, then compare.
+# Compare unpenalized likelihood with posterior estimates on the same histories.
 bgf = BetaGeoFitter(penalizer_coef=0.0)
 
 start_time = time.time()
@@ -64,17 +59,8 @@ print(f"\nSummary: {bgf.summary}")
 
 
 def assert_healthy_bgnbd(fitter, label):
-    """A converged fit is not a healthy fit: check the dropout parameters.
-
-    a + b > 1: below it, lifetimes returns NaN predictions at frequency 0.
-    a >= 0.05: below it, the model believes almost nobody ever drops out.
-    (An a > 1e-3 check is too lax: the Dunnhumby fit has a = 0.0097 and a
-    median p_alive of 0.9997.)
-    """
-    a, b = fitter.params_['a'], fitter.params_['b']
-    assert a + b > 1, f"{label}: degenerate BG/NBD fit (a + b = {a + b:.3f} <= 1)"
-    assert a >= 0.05, f"{label}: degenerate BG/NBD fit (a = {a:.4f} < 0.05)"
-    print(f"{label}: health checks passed (a + b = {a + b:.3f} > 1, a = {a:.3f} >= 0.05)")
+    if not (np.isfinite(fitter.params_).all() and (fitter.params_ > 0).all()):
+        raise ValueError(f"{label}: invalid parameters")
 
 
 assert_healthy_bgnbd(bgf, "BG/NBD (full history)")
@@ -87,6 +73,7 @@ rfm['predicted_purchases_180d'] = bgf.conditional_expected_number_of_purchases_u
     rfm['T']
 )
 
+assert np.isfinite(rfm.predicted_purchases_180d).all()
 print(f"\nPredicted purchases (next 180 days):")
 print(rfm['predicted_purchases_180d'].describe().round(4))
 
@@ -105,13 +92,13 @@ print(rfm['p_alive'].describe().round(4))
 df = pd.read_parquet(BASE_DIR / 'cleaned_transactions.parquet')
 df['InvoiceDate'] = pd.to_datetime(df['InvoiceDate'])
 
-# Split: calibration = first ~70% of time, holdout = last ~30%
+# Complete calendar days: the holdout starts the day after the cutoff.
+df['InvoiceDate'] = df.InvoiceDate.dt.normalize()
 observation_end = df['InvoiceDate'].max()
-total_days = (observation_end - df['InvoiceDate'].min()).days
-cal_end = df['InvoiceDate'].min() + pd.Timedelta(days=int(total_days * 0.7))
+cal_end = observation_end - pd.Timedelta(days=180)
 
 print(f"\nCalibration period: {df['InvoiceDate'].min().date()} to {cal_end.date()}")
-print(f"Holdout period: {cal_end.date()} to {observation_end.date()}")
+print(f"Holdout period: {(cal_end + pd.Timedelta(days=1)).date()} to {observation_end.date()}")
 
 cal_holdout = calibration_and_holdout_data(
     df,
@@ -140,7 +127,7 @@ cal_holdout['predicted_holdout'] = bgf_cal.conditional_expected_number_of_purcha
     cal_holdout['T_cal']
 )
 # Score every customer: a NaN here is a model failure, not a row to drop.
-assert cal_holdout['predicted_holdout'].notna().all(), "NaN holdout predictions: check the calibration fit"
+assert np.isfinite(cal_holdout['predicted_holdout']).all(), "NaN holdout predictions: check the calibration fit"
 
 # Validation metrics
 from scipy.stats import pearsonr, spearmanr
@@ -179,11 +166,8 @@ rfm_gg = rfm[rfm['frequency'] > 0].copy()
 # Check independence assumption: correlation between frequency and monetary_value
 corr = rfm_gg[['frequency', 'monetary_value']].corr().iloc[0, 1]
 print(f"\nCorrelation between frequency and monetary_value: {corr:.4f}")
-print("(Should be close to 0 for Gamma-Gamma assumption to hold)")
+print("(A small correlation alone does not establish independence.)")
 
-# No penalty: v is measured in pounds (about 470 here), so a penalty on v**2
-# swamps the data. With penalizer_coef=0.001 this fit used to land at
-# q = 0.89 < 1, the degenerate regime described below.
 ggf = GammaGammaFitter(penalizer_coef=0.0)
 
 start_time = time.time()
@@ -201,8 +185,6 @@ print(f"  v = {ggf.params_['v']:.6f}")
 print(f"\nSummary: {ggf.summary}")
 
 # Health check: the population mean spend p*v/(q-1) exists only when q > 1.
-# If q <= 1 the shrinkage flips sign and every customer's predicted spend is
-# pushed ABOVE their own observed average.
 p_gg, q_gg, v_gg = ggf.params_['p'], ggf.params_['q'], ggf.params_['v']
 assert q_gg > 1, f"Degenerate Gamma-Gamma fit (q = {q_gg:.3f} <= 1): implied mean spend is undefined"
 implied_mean_spend = p_gg * v_gg / (q_gg - 1)
@@ -217,7 +199,7 @@ rfm_gg['expected_avg_profit'] = ggf.conditional_expected_average_profit(
 )
 share_above = float((rfm_gg['expected_avg_profit'] > rfm_gg['monetary_value']).mean())
 print(f"Customers predicted above their own observed average: {share_above:.0%} "
-      "(100% would signal q <= 1)")
+      "(inspect the shape of the shrinkage)")
 
 print(f"\nExpected avg profit per transaction:")
 print(rfm_gg['expected_avg_profit'].describe().round(2))

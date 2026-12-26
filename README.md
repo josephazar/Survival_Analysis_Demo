@@ -1,223 +1,85 @@
-# Customer Churn Survival Analysis & CLV Prediction
+# Survival analysis for business
 
-[![CI](https://github.com/josephazar/Survival_Analysis_Demo/actions/workflows/ci.yml/badge.svg)](https://github.com/josephazar/Survival_Analysis_Demo/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](requirements.txt)
+**A customer has not ordered for six weeks. Have we lost them?**
 
-End-to-end customer analytics across two retail panels:
+A subscription manager can check for a cancellation. A shop sees only receipts. A finance team may not need either label: they need to know how much money to expect. This repository teaches how to turn those different questions into models, and how to discover when a promising model would mislead the business.
 
-- **Online Retail II** — UK e-commerce, Dec 2009 – Dec 2011, ~5,800 customers.
-- **Dunnhumby "The Complete Journey"** — US grocery, 2 years, 2,500 households, ~2.6M transactions.
+All 15 notebooks include executed examples and interpretations. Start with the synthetic lessons. You only need the external transaction files to rerun the retail applications.
 
-Covers empirical churn-window selection, landmark survival modelling, CLV
-prediction (ML vs BTYD), and a BTYD library comparison (Lifetimes vs
-PyMC-Marketing) — with leakage-proof feature engineering, validation-based
-model selection, and an automated invariant test suite.
+## Choose a question
 
-## Results at a glance
-
-| | Online Retail II | Dunnhumby |
+| What does the team need? | Start here | What the answer means |
 |---|---|---|
-| Churn window (empirical, Kneedle elbow) | 45 days (elbow 43d) | 14 days (elbow 16d) |
-| Landmark design | 2011-06-01, 192-day follow-up | DAY 500, 211-day follow-up |
-| Alive-at-landmark cohort | 1,269 / 5,878 | 1,794 / 2,500 |
-| Best survival model (val-selected), test C-index | RSF **0.758** | CoxNet **0.733** (TD-AUC 0.771) |
-| Early-behaviour classifier, test AUC | RandomForest **0.62** (90-day conversion) | LogReg **0.743** (eventual churn) |
-| CLV benchmark winner (val-selected) | **Lifetimes** — MAE £506 (vs XGBoost £553) | **LinearRegression** — MAE $339 (vs BTYD $360) |
-| Invariant tests | — | **20/20 pass** |
+| Will a subscriber cancel within 90 days? | [Churn, survival or BTYD?](btyd_analysis/Contractual_Churn_vs_BTYD_and_Survival.ipynb) | Compare a classifier with one minus survival at the same horizon. Wait for 90 days of evidence. |
+| When will the event happen? | [Six short survival lessons](survival-analysis-intro/README.md) | Estimate a curve, check its assumptions, then ask what happens next **given the customer is still here**. |
+| How long is too quiet? | [Purchase cadence](churn-window-analysis.ipynb) | A review threshold, not a discovery of permanent departure. |
+| Will the first invoice lead to a second? | [Online conversion](stage1-conversion-model.ipynb) | A new customer's propensity to repeat within 90 elapsed days. |
+| When will a currently active buyer first lapse? | [Online survival](customer-survival-analysis.ipynb) and [grocery pipeline](dunnhumby/README.md) | Probability of avoiding a first lapse since a particular review date. |
+| How often will customers buy, and how much? | [BTYD with Lifetimes](btyd_analysis/BTYD_Intro_End_to_End_Project.ipynb) then [the Bayesian version](btyd_analysis/BTYD_Intro_End_to_End_Project_PyMC.ipynb) | A distribution of possible purchase and spending paths, including zero sales. |
+| Can that forecast beat a simple baseline? | [180-day revenue challenge](clv-prediction-benchmark.ipynb) | Future positive sales, not discounted profit. |
+| What if customers move between states? | [Markov value project](btyd_analysis/LTV_Markov_Intro_End_to_End_Project.ipynb) | Expected discounted margin under stated transition and reward assumptions. |
 
-Two datasets, opposite CLV conclusions: on the sparse e-commerce panel the
-4-parameter BTYD model beats feature-rich ML; on the dense grocery panel ML
-wins. Neither result generalises without checking your data first.
+**Suggested first session:** read the opening of the contractual example, work through lessons 01 and 02, then explain to a colleague why a censored customer is not a permanent success. Continue with 03 and 04 for Cox regression, 05 and 06 for business planning. Return to the contractual comparison for the randomized outreach exercise.
 
-<p align="center">
-  <img src="assets/dunnhumby_km_by_segment.png" width="49%" alt="Kaplan-Meier survival by segment (Dunnhumby)">
-  <img src="assets/dunnhumby_td_auc.png" width="49%" alt="Time-dependent AUC per survival model (Dunnhumby test set)">
-</p>
-<p align="center">
-  <img src="assets/btyd_library_agreement.png" width="98%" alt="Lifetimes vs PyMC-Marketing agreement: predicted purchases, P(alive), CLV">
-</p>
+Use the [glossary](SURVIVAL_ANALYSIS_GUIDE.md) while reading, then the [survival review checklist](LESSONS_LEARNED.md) and [BTYD field guide](btyd_analysis/LESSONS_LEARNED.md) before publishing your own results.
 
-## Project structure
+## What counts as a lapse?
 
-```
-├── scripts/                          # Online Retail Python pipeline (authoritative)
-│   ├── 01_survival.py                # Landmark survival on the alive-at-t0 cohort
-│   ├── 02_stage1.py                  # 90-day conversion classifier (val-based tuning)
-│   ├── 03_scorecard.py               # Full-coverage scorecard (Cox + KM baseline)
-│   └── README.md
-│
-├── customer-survival-analysis.ipynb  # Retrospective design, kept as an instructive contrast
-├── clv-prediction-benchmark.ipynb    # ML vs BTYD (Lifetimes wins on this panel)
-├── churn-window-analysis.ipynb       # Kneedle elbow → 45-day churn window
-├── stage1-conversion-model.ipynb     # 90-day conversion model, temporal split
-│
-├── btyd_analysis/                    # BTYD library comparison (Lifetimes vs PyMC-Marketing)
-│   ├── BTYD_Intro_End_to_End_Project.ipynb   # BTYD walkthrough on simulated data
-│   ├── 01_data_prep.py … 04_comparison.py
-│
-├── survival-analysis-intro/          # 6-notebook intro course on synthetic data
-│   ├── notebooks/01…06               # censoring → KM/log-rank → Cox → diagnostics → landmark → age-conditioned scoring
-│   └── data/                         # small synthetic CSVs
-│
-├── dunnhumby/                        # Dunnhumby pipeline (see dunnhumby/README.md)
-│   ├── scripts/                      # 9 stages, landmark-based
-│   ├── tests/test_leakage_and_smoke.py   # 20 invariant assertions
-│   └── 00_EDA_and_Business_Problem.ipynb # Narrative front door
-│
-├── LESSONS_LEARNED.md                # Field guide: survival-modeling traps + defences
-├── SURVIVAL_ANALYSIS_GUIDE.md        # Glossary for readers new to survival analysis
-├── requirements.txt                  # Pinned dependencies
-└── assets/                           # Plots embedded in this README
-```
+There is no observed cancellation in these two retail files. We keep the original teaching allowances: 14 quiet days for grocery and 45 for Online Retail. They are **policies to test**, not universal rules. This distinction follows [Fader and Hardie on irregular purchasing](https://faculty.wharton.upenn.edu/wp-content/uploads/2012/04/Fader_hardie_jim_09.pdf). Compare [Amplitude's returning customers](https://www.amplitude.com/books/mastering-retention/the-retention-lifecycle-framework) and [Klaviyo's purchase rhythms](https://www.klaviyo.com/blog/predicting-churn-risk-our-new-model).
 
-## Setup
+Imagine a grocery purchase on day 500. On day 514 the household is still eligible. If no purchase has arrived by the **close of 515**, we record a lapse. A purchase on 515 prevents it. A purchase on 516 is a reactivation; it cannot erase yesterday's event.
+
+- **First lapse:** did the household ever cross the line after our review date? This is the survival target.
+- **Current status:** is it over the line at a particular close? A return can change the answer.
+- **Permanent dropout:** did it leave for good? The receipts alone cannot establish that.
+
+For example, 585 Online Retail customers crossed the line after June 1 and were active again at the end. A model of final status would answer a different question. See [the daily clock](scripts/lapse.py).
+
+## Read the results
+
+Both survival comparisons use a single historical starting date, different people for training, validation and test, and the same forecast grid for all models within each panel. We choose the family by **lowest validation integrated Brier score** (IBS), then report test results. Lower IBS means better average probability predictions for this task. It is not a universal quality grade.
+
+| Panel | Eligible / first lapses | Selected model | Test C-index | Test IBS | Plain training KM IBS | Predicted / observed 30-day lapse |
+|---|---:|---|---:|---:|---:|---:|
+| Online Retail II, June 1 to December 9, 2011 | 1,288 / 1,145 | Survival forest | 0.723 | 0.0922 | 0.1484 | 32.3% / 42.6% |
+| Dunnhumby, day 500 to 711 | 1,794 / 1,332 | XGBoost AFT | 0.796 | 0.1308 | 0.2220 | 35.9% / 40.1% |
+
+Both beat their KM baselines yet **underestimate the first month's workload**. The C-index measures ranking, not the accuracy of those percentages. These are held-out customers at the same date, not proof of performance next season. The online lesson also replays three later dates with a separate 30-day classifier. The final scorecards use fresh features, not test labels. They have no future outcomes with which to validate their projections.
+
+![Training cohorts and the fraction avoiding a first grocery lapse](assets/dunnhumby_km_by_segment.png)
+
+**Revenue is a separate exam.** In Online Retail, validation chose PyMC. On test its mean absolute error was GBP 527.10 and total bias was -4.54%. The recent sales baseline won on both earlier replays. The overlapping windows are sensitivity checks, not independent seasons. In grocery, the recent sales rate itself won validation and had test MAE 352.63 in sales units. Neither result establishes a universal winner.
+
+## Run locally
+
+Use Python 3.12 from the repository root. The requirements pin the main dependencies. Notebook paths assume the kernel starts beside the notebook.
 
 ```bash
-python -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+python -m ipykernel install --user --name survival-analysis-venv
+python -m unittest discover -s tests -v
+python -m nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=600 --ExecutePreprocessor.kernel_name=survival-analysis-venv survival-analysis-intro/notebooks/*.ipynb
 ```
 
-**Data** (not distributed with the repo): create a `data/` folder **next to
-the repo clone** (i.e. `../data/` from inside the repo) containing
-`online_retail_II.csv` and a `dunnhumby/` subfolder with the Complete
-Journey CSVs. Download links are in the [Data](#data) section.
+The four synthetic customer-value notebooks run without external files. For the other five notebooks, place the following inputs **beside** the clone, not in it:
 
-## Quick start
-
-### Online Retail II pipeline
+- [Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii): `../data/online_retail_II.csv`, combining the two sheets with the original headers. See [scripts and output map](scripts/README.md).
+- [Dunnhumby, The Complete Journey](https://www.dunnhumby.com/source-files/): `../data/dunnhumby/`. See the [EDA notebook](dunnhumby/00_EDA_and_Business_Problem.ipynb) and [run instructions](dunnhumby/README.md).
 
 ```bash
-cd scripts
-python 01_survival.py     # landmark survival + persisted split
-python 02_stage1.py       # 90-day conversion classifier
-python 03_scorecard.py    # full-coverage conditional scorecard
+python -m nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=600 --ExecutePreprocessor.kernel_name=survival-analysis-venv btyd_analysis/*.ipynb
+python -m nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=600 --ExecutePreprocessor.kernel_name=survival-analysis-venv *.ipynb dunnhumby/*.ipynb
 ```
 
-Metrics land in `scripts/artifacts/`; the per-customer scorecard is
-`scripts/artifacts/online_retail_scorecard.csv`.
+If PyTensor on macOS reports a linker error for the obsolete `-ld64` option, prefix just the affected command with `CCC_OVERRIDE_OPTIONS='#x-ld64'`. This workaround is not a global installation step.
 
-### Dunnhumby pipeline
+## Read further
 
-```bash
-cd dunnhumby/scripts
-for s in 00_data_prep 01_eda 02_churn_window_analysis 03_feature_engineering \
-         04_btyd_benchmark 05_early_dropout_model 06_customer_survival_analysis \
-         07_clv_prediction_benchmark 08_household_scorecard; do
-  python $s.py
-done
-cd .. && python tests/test_leakage_and_smoke.py     # expects 20/20 passing
-```
+- **First textbook:** Kleinbaum and Klein, [Survival Analysis: A Self-Learning Text](https://link.springer.com/book/10.1007/978-1-4419-6646-9). Pair it with the [ISLP Python survival lab](https://islp.readthedocs.io/en/stable/labs/Ch11-surv-lab.html).
+- **Model criticism:** Frank Harrell's [Regression Modeling Strategies](https://hbiostat.org/rmsc/) and the [scikit-survival evaluation tutorial](https://scikit-survival.readthedocs.io/en/v0.27.0/user_guide/evaluating-survival-models.html). For forecasts that update over time, see [van Houwelingen and Putter](https://www.routledge.com/Dynamic-Prediction-in-Clinical-Survival-Analysis/Putter-van-Houwelingen/p/book/9781439835333).
+- **Customer-base analysis:** Fader, Hardie and Ross, [The Customer-Base Audit](https://www.pennpress.org/9781613631607/the-customer-base-audit/), [Bruce Hardie's technical notes](https://brucehardie.com/notes/) and [PyMC-Marketing's BG/NBD walkthrough](https://www.pymc-marketing.io/en/stable/notebooks/clv/bg_nbd.html).
+- **Campaign decisions:** Eva Ascarza, [Retention Futility](https://journals.sagepub.com/doi/10.1509/jmr.16.0163). Customers at highest risk need not benefit most from contact.
 
-Final scorecard at `../data/household_survival_scorecard.csv`.
-
-## The notebooks (Online Retail)
-
-### `churn-window-analysis.ipynb`
-Kneedle elbow on the inter-purchase gap CDF → 43 days → a 45-day churn
-window, cross-checked with label-stability analysis across candidate
-windows. Deliberately does **not** use a classifier to "validate" the
-window: with recency-derived labels that exercise is circular
-(see [`LESSONS_LEARNED.md`](LESSONS_LEARNED.md), item 15). The same
-methodology applied to Dunnhumby yields 14 days.
-
-### `stage1-conversion-model.ipynb`
-First-invoice → will-they-convert-within-90-days classifier. 25 features,
-fixed conversion horizon for all cohorts, temporal split, validation-based
-early stopping and thresholds. Test AUC ≈ 0.62 (RandomForest) — first-invoice
-data carries real but modest signal.
-
-### `clv-prediction-benchmark.ipynb`
-ML (Linear / RF / XGBoost, `cross_val_predict` with in-pipeline scaling)
-vs probabilistic BTYD for 6-month CLV. **Lifetimes wins** (MAE £506 vs
-XGBoost £553) — strong domain-specific inductive bias beats feature-rich
-ML on ~5K customers. The BTYD fits use `penalizer_coef=0` and assert their
-health checks; the notebook explains why the habitual `0.001` penalty broke
-the Gamma-Gamma model on this data (q fell below 1).
-
-### `customer-survival-analysis.ipynb`
-The original retrospective exploration (PCA+K-Means, per-segment
-Kaplan-Meier, five survival models, scorecard), kept as an instructive
-contrast: its ~0.9 C-index is what a retrospective design produces, and the
-banner at the top explains exactly why the landmark pipeline's 0.75 is the
-honest number. The methodological deltas are spelled out inline.
-
-### `btyd_analysis/` — Lifetimes vs PyMC-Marketing
-Four-script head-to-head BG/NBD + Gamma-Gamma comparison on identical RFM
-inputs. Near-identical point estimates (CLV correlation r > 0.9999, the same
-top 50 customers). Lifetimes fits in ~0.05 s; PyMC's 4-chain × 1000-draw MCMC
-(R-hat = 1.00, ESS > 900) takes ~15 s and buys you full posterior
-uncertainty. New to BTYD? `BTYD_Intro_End_to_End_Project.ipynb` in the same
-folder walks the whole frequency/recency/T → BG/NBD → Gamma-Gamma → CLV →
-action-table arc on a small simulated retailer, including
-calibration/holdout backtesting and the classic mistakes to avoid. The
-folder's own [`LESSONS_LEARNED.md`](btyd_analysis/LESSONS_LEARNED.md)
-catalogues the BTYD/Bayesian/Markov-LTV traps (degenerate fit regimes,
-survivor-biased training, confounded action quadrants, prior scaling) and
-how each notebook defends against them.
-
-## The Dunnhumby pipeline
-
-Nine-stage landmark pipeline with its own [README](dunnhumby/README.md) and
-a [narrative EDA notebook](dunnhumby/00_EDA_and_Business_Problem.ipynb).
-Highlights beyond the table above:
-
-- **Hazard-ratio inference done separately from prediction**: an
-  unpenalized Cox on a curated 9-feature subset (penalized fits don't give
-  valid p-values), with the proportional-hazards assumption checked.
-- **BG/NBD degeneracy detected and flagged**: on this dense loyal-shopper
-  panel the fitted dropout parameter collapses (a ≈ 0.01, median p_alive
-  0.9997), so `p_alive` is explicitly not used as a churn signal.
-- **Model selection on validation**: CoxNet won on val C-index and is
-  reported at its test C-index (0.733) even though another model happened
-  to edge it on test — the protocol is the point.
-- **Tests recompute features from raw data**: the leakage suite rebuilds
-  key landmark features from the raw pre-t0 transactions and requires
-  exact agreement (20/20 assertions).
-
-## Methodology, in one paragraph
-
-Both pipelines use a **landmark design**: pick a date `t0`, keep customers
-*alive at t0* (inactivity ≤ churn window), build features strictly from
-data on or before `t0`, and measure outcomes strictly after it — with churn
-*declared* at `last_purchase + window`, and administrative censoring at the
-study end. Evaluation uses IPCW C-index, time-dependent AUC, and integrated
-Brier score on a locked test fold; every choice (hyperparameters, early
-stopping, thresholds, winning model) is made on a validation fold. The full
-list of traps this protects against — and how each is enforced in code or
-tests — is in [`LESSONS_LEARNED.md`](LESSONS_LEARNED.md). If survival
-analysis is new to you, start with
-[`SURVIVAL_ANALYSIS_GUIDE.md`](SURVIVAL_ANALYSIS_GUIDE.md) (glossary) or
-work through the hands-on notebook course in
-[`survival-analysis-intro/`](survival-analysis-intro/).
-
-## Output artefacts
-
-**Generated, gitignored:**
-
-- `scripts/artifacts/online_retail_scorecard.csv` — 5,878-customer scorecard with `s_source` provenance and `s_asof` anchoring
-- `scripts/artifacts/online_retail_survival_metrics.json` — test metrics for all survival models
-- `dunnhumby/processed/*.parquet` — canonical Dunnhumby intermediates
-- `dunnhumby/artifacts/<stage>/` — per-stage plots and `metrics.json`
-- `../data/household_survival_scorecard.csv` — final Dunnhumby scorecard (2,500 × 34)
-- `btyd_analysis/*.parquet` / `*.png` / `*.json` — BTYD comparison artefacts
-
-**Risk labels** used consistently across both projects:
-
-- **Churned - Loss/Winback** — already inactive > `CHURN_WINDOW` at observation end
-- **High Risk** — active but low survival probability
-- **Medium Risk** — active with warning signs
-- **Low Risk** — healthy active customer
-- **New/Unproven** — too little history for an estimate (one-time buyers:
-  BG/NBD's `p_alive` is exactly 1.0 there by construction, so it is masked
-  rather than reported)
-
-## Data
-
-- [Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii) — 1M+ transactions from a UK online retailer. After cleaning: ~780K transactions, ~5,800 customers.
-- [Dunnhumby "The Complete Journey"](https://www.dunnhumby.com/source-files/) — 2-year panel of 2,500 US households, ~2.6M transactions, 92K products, 801 households with demographics, 30 campaigns.
-
-## License
-
-[MIT](LICENSE)
+[MIT license](LICENSE) for repository code. External data sources have their own terms.

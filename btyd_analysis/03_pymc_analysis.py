@@ -19,8 +19,6 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
-warnings.filterwarnings('ignore', category=FutureWarning)
-warnings.filterwarnings('ignore', category=UserWarning)
 import json
 import time
 import arviz as az
@@ -31,16 +29,18 @@ MCMC_DRAWS = 1000
 MCMC_TUNE = 1000
 
 
-def report_convergence(fit_result, label):
+def report_convergence(model, label):
     """Print and return R-hat / ESS diagnostics — the whole point of paying
     for MCMC is a posterior you can trust; verify it."""
-    summ = az.summary(fit_result)
+    summ = az.summary(model.fit_result, round_to='none')
+    divergences = int(model.idata.sample_stats.diverging.sum())
+    print('Divergences:', divergences)
     max_rhat = float(summ["r_hat"].max())
     min_ess = float(summ["ess_bulk"].min())
-    ok = max_rhat < 1.01 and min_ess > 400
+    ok = divergences == 0 and max_rhat < 1.01 and min_ess > 400
     print(f"[convergence: {label}] max R-hat = {max_rhat:.4f}, min bulk-ESS = {min_ess:.0f} "
           f"-> {'OK' if ok else 'WARNING: inspect trace plots'}")
-    return {"max_rhat": max_rhat, "min_ess_bulk": min_ess, "converged": ok}
+    return {"divergences": divergences, "max_rhat": max_rhat, "min_ess_bulk": min_ess, "converged": ok}
 
 BASE_DIR = Path(__file__).parent
 
@@ -73,7 +73,7 @@ print("="*70)
 model_config = {
     "a": Prior("HalfNormal", sigma=10),
     "b": Prior("HalfNormal", sigma=10),
-    "alpha": Prior("HalfNormal", sigma=10),
+    "alpha": Prior("HalfNormal", sigma=100),
     "r": Prior("HalfNormal", sigma=10),
 }
 
@@ -113,7 +113,7 @@ bgm.fit(
     draws=MCMC_DRAWS,
     tune=MCMC_TUNE,
     random_seed=42,
-    progressbar=True,
+    progressbar=False, target_accept=0.95,
     cores=MCMC_CHAINS,
 )
 fit_time_bgf_mcmc = time.time() - start_time
@@ -122,7 +122,7 @@ print(f"\nMCMC Fit time: {fit_time_bgf_mcmc:.1f} seconds")
 print("\nBG/NBD Parameter Summary (MCMC):")
 bgf_mcmc_summary = bgm.fit_summary()
 print(bgf_mcmc_summary)
-bgf_convergence = report_convergence(bgm.fit_result, "BG/NBD")
+bgf_convergence = report_convergence(bgm, "BG/NBD")
 
 # ─── Predict expected purchases in next 180 days ─────────────────────────────
 print("\n--- Predicted Purchases (next 180 days) ---")
@@ -163,7 +163,11 @@ print(f"Repeat customers: {len(nonzero_data)}")
 corr = nonzero_data[['frequency', 'monetary_value']].corr().iloc[0, 1]
 print(f"Frequency-monetary correlation: {corr:.4f}")
 
-gg = clv.GammaGammaModel(data=nonzero_data)
+gg = clv.GammaGammaModel(data=nonzero_data, model_config={
+    "p": Prior("HalfNormal", sigma=10),
+    "q": Prior("HalfNormal", sigma=10),
+    "v": Prior("HalfNormal", sigma=1000),
+})
 gg.build_model()
 print(gg)
 
@@ -172,8 +176,8 @@ gg.fit(
     chains=MCMC_CHAINS,
     draws=MCMC_DRAWS,
     tune=MCMC_TUNE,
-    random_seed=42,
-    progressbar=True,
+    random_seed=43,
+    progressbar=False, target_accept=0.95,
     cores=MCMC_CHAINS,
 )
 fit_time_gg_mcmc = time.time() - start_time
@@ -182,7 +186,7 @@ print(f"\nGamma-Gamma MCMC Fit time: {fit_time_gg_mcmc:.1f} seconds")
 print("\nGamma-Gamma Parameter Summary:")
 gg_summary = gg.fit_summary()
 print(gg_summary)
-gg_convergence = report_convergence(gg.fit_result, "Gamma-Gamma")
+gg_convergence = report_convergence(gg, "Gamma-Gamma")
 
 # Expected customer spend
 print("\n--- Expected Customer Spend ---")
@@ -203,9 +207,9 @@ print("\n" + "="*70)
 print("CLV PREDICTION (6 months) — PyMC-Marketing")
 print("="*70)
 
-# Thin to every 2nd draw for CLV computation speed: 2,000 retained draws is
-# ample for stable posterior means/stds (diagnostics above use the full set).
-bgm.thin_fit_result(keep_every=2)
+# Use all draws for both components. The spread describes expected value,
+# not the future receipts themselves.
+assert (gg.fit_result["q"] > 1).all().item()
 
 start_time = time.time()
 clv_estimate = gg.expected_customer_lifetime_value(

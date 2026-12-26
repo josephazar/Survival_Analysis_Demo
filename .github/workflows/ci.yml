@@ -36,7 +36,12 @@ jobs:
           print("imports + config OK")
           EOF
 
-# The full pipelines and the leakage/smoke test suite need the Online Retail II
-# and Dunnhumby CSVs (not distributable in this repo), so CI stops at
-# compile/import level. Run `dunnhumby/tests/test_leakage_and_smoke.py`
-# locally after any change.
+      - name: Check time boundaries and numerical predictions
+        run: python -m unittest discover -s tests -v
+
+      - name: Execute the six synthetic survival lessons
+        run: |
+          python -m ipykernel install --user --name survival-ci
+          python -m nbconvert --to notebook --execute --inplace \
+            --ExecutePreprocessor.timeout=300 --ExecutePreprocessor.kernel_name=survival-ci \
+            survival-analysis-intro/notebooks/*.ipynb

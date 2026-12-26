@@ -10,7 +10,6 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
-warnings.filterwarnings('ignore')
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent
@@ -40,11 +39,7 @@ df['InvoiceDate'] = pd.to_datetime(df['InvoiceDate'])
 # 5. Compute total spend per line item
 df['TotalSpend'] = df['Quantity'] * df['Price']
 
-# 6. Remove extreme outliers (top 0.1% by TotalSpend per line)
-threshold = df['TotalSpend'].quantile(0.999)
-df = df[df['TotalSpend'] <= threshold]
-print(f"After outlier removal: {df.shape}")
-
+# Positive sales are not clipped using a future, full-panel percentile.
 print(f"\nDate range: {df['InvoiceDate'].min()} to {df['InvoiceDate'].max()}")
 print(f"Unique customers: {df['Customer ID'].nunique()}")
 print(f"Unique invoices: {df['Invoice'].nunique()}")

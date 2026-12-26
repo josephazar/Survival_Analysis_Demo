@@ -1,18 +1,4 @@
-"""Stage 04 — BTYD benchmark (Lifetimes BG/NBD + Gamma-Gamma).
-
-Fits the probabilistic buy-till-you-die model on the synthesized
-datetime transaction log and produces per-household p_alive,
-expected transactions (6-month horizon), and CLV estimates.
-
-These outputs feed the CLV benchmark stage and the final scorecard,
-but are *excluded* from survival model features to prevent leakage
-(the same design decision as in the Online Retail pipeline).
-
-Outputs:
-    processed/btyd_predictions.parquet
-    artifacts/btyd/bgnbd_diagnostic.png
-    artifacts/btyd/summary.json
-"""
+"""Separate full-panel BG/NBD diagnostic and purchase-day backtest; not a lapse classifier."""
 from __future__ import annotations
 
 import json
@@ -27,7 +13,6 @@ from lifetimes.utils import summary_data_from_transaction_data, calibration_and_
 
 from config import PROCESSED_DIR, ARTIFACTS_DIR, MAX_DAY, SYNTHETIC_EPOCH
 
-warnings.filterwarnings("ignore", category=RuntimeWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 OUT = ARTIFACTS_DIR / "btyd"
@@ -50,7 +35,7 @@ def build_rfm(baskets: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_calibration_holdout(baskets: pd.DataFrame, calibration_end_day: int = 450,
-                              holdout_end_day: int = 631) -> pd.DataFrame:
+                              holdout_end_day: int = 630) -> pd.DataFrame:
     cal_end = pd.to_datetime(SYNTHETIC_EPOCH) + pd.Timedelta(days=calibration_end_day - 1)
     hold_end = pd.to_datetime(SYNTHETIC_EPOCH) + pd.Timedelta(days=holdout_end_day - 1)
     calhold = calibration_and_holdout_data(
@@ -66,7 +51,7 @@ def build_calibration_holdout(baskets: pd.DataFrame, calibration_end_day: int = 
 
 
 def fit_bgnbd(rfm: pd.DataFrame, penalizer: float = 0.001) -> BetaGeoFitter:
-    # The ONE place this repo keeps a lifetimes penalizer. On this dense
+    # Grocery analyses keep a lifetimes penalizer. On this dense
     # loyal-shopper panel the unpenalized BG/NBD fit does not converge: the
     # likelihood runs off to a boundary because the data carry almost no
     # dropout signal. The penalty keeps the fit finite; the degeneracy check
@@ -115,24 +100,16 @@ def main():
     print(f"[gamma-gamma check] q = {gg_q:.3f} > 1; implied mean basket ${gg_p * gg_v / (gg_q - 1):.2f} "
           f"vs observed ${repeat['monetary_value'].mean():.2f}")
 
-    # BG/NBD sanity: on a dense loyal-shopper grocery panel the dropout
-    # parameter `a` can collapse toward 0, making p_alive ~1 for nearly
-    # everyone — a known BG/NBD pathology, not a data error. Flag it loudly
-    # so downstream consumers don't treat p_alive as an informative churn
-    # signal here (the scorecard's `already_churned` override does the work).
-    a_param = float(bgf.params_["a"])
-    degenerate_dropout = a_param < 0.05
-    if degenerate_dropout:
-        print(f"[bg/nbd diagnostic] dropout parameter a = {a_param:.4f} ~ 0: "
-              "the model believes households essentially never die. p_alive is "
-              "near 1 for almost everyone and should NOT be used as a churn "
-              "signal on this panel (an MBG/NBD variant would be more appropriate).")
-
+    # Inspect the actual concentration, not a purported universal cutoff on a.
     rfm["p_alive"] = bgf.conditional_probability_alive(rfm["frequency"], rfm["recency"], rfm["T"])
+    near_one = (rfm.loc[rfm.frequency > 0, "p_alive"] > .99).mean()
+    degenerate_dropout = bool(near_one > .5)
+    print(f"Repeat shoppers above 99% P(alive): {near_one:.1%}")
     rfm["expected_txns_180d"] = bgf.conditional_expected_number_of_purchases_up_to_time(
         180, rfm["frequency"], rfm["recency"], rfm["T"]
     )
 
+    assert np.isfinite(rfm["expected_txns_180d"]).all()
     # CLV (180-day horizon) - only for repeat customers with positive monetary
     can_score = (rfm["frequency"] > 0) & (rfm["monetary_value"] > 0)
     rfm["clv_180d"] = np.nan
@@ -148,15 +125,14 @@ def main():
             discount_rate=0.01,
         )
         rfm.loc[can_score, "clv_180d"] = clv.values
-    rfm["clv_180d"] = rfm["clv_180d"].fillna(0)
+    # No repeat-spend estimate here: leave it missing, not a prediction of zero.
 
-    # Expected average profit per transaction
+    # Expected average spend per transaction
     rfm["predicted_avg_spend"] = np.nan
     if can_score.sum() > 0:
         rfm.loc[can_score, "predicted_avg_spend"] = ggf.conditional_expected_average_profit(
             rfm.loc[can_score, "frequency"], rfm.loc[can_score, "monetary_value"]
         ).values
-    rfm["predicted_avg_spend"] = rfm["predicted_avg_spend"].fillna(rfm["monetary_value"])
 
     # --- Calibration / holdout validation -----------------------------------
     calhold = build_calibration_holdout(baskets)
@@ -169,6 +145,7 @@ def main():
         holdout_duration_days, calhold["frequency_cal"], calhold["recency_cal"], calhold["T_cal"]
     )
 
+    assert np.isfinite(calhold["predicted_holdout_txns"]).all()
     mae = float(np.abs(calhold["predicted_holdout_txns"] - calhold["frequency_holdout"]).mean())
     corr = float(calhold[["predicted_holdout_txns", "frequency_holdout"]].corr().iloc[0, 1])
     rmse = float(np.sqrt(((calhold["predicted_holdout_txns"] - calhold["frequency_holdout"]) ** 2).mean()))
@@ -201,9 +178,9 @@ def main():
         "p_alive_mean": float(rfm["p_alive"].mean()),
         "freq_monetary_corr_repeat": freq_monetary_corr,
         "degenerate_dropout_warning": degenerate_dropout,
-        "degenerate_dropout_note": ("a ~ 0 on this dense grocery panel: p_alive is ~1 "
-                                     "for nearly all households and is not an informative "
-                                     "churn signal here" if degenerate_dropout else None),
+        "repeat_share_above_99pct": float(near_one),
+        "degenerate_dropout_note": ("Concentrated activity scores: validate separately before use."
+                                     if degenerate_dropout else None),
         "clv_180d_median": float(rfm["clv_180d"].median()),
         "clv_180d_mean": float(rfm["clv_180d"].mean()),
         "holdout_mae": mae,

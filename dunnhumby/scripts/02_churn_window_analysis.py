@@ -1,19 +1,7 @@
-"""Stage 02 — Empirical churn window selection.
+"""Stage 02: inspect completed gaps through day 500, not the forecast period.
 
-Mirrors `churn-window-analysis.ipynb` from the parent project but adapted
-to integer DAY indices. Computes inter-basket gaps, fits a CDF, applies
-Kneedle + max-curvature to locate the elbow, and validates a grid of
-candidate thresholds by measuring label stability.
-
-Key difference from Online Retail: grocery cadence is much tighter, so
-the elbow should land somewhere between 14 and 30 days (vs. 43d in
-Online Retail II).
-
-Outputs (in artifacts/churn_window/):
-    cdf_gaps.png               CDF with elbow markers
-    curvature.png              Second-derivative curvature plot
-    label_agreement.csv        Pairwise agreement across candidate windows
-    summary.json               Chosen window + rationale
+The CDF overweights frequent shoppers and omits unfinished gaps. An elbow
+describes purchase cadence, not an optimal policy or proof of permanent exit.
 """
 from __future__ import annotations
 
@@ -25,7 +13,7 @@ import numpy as np
 import pandas as pd
 from kneed import KneeLocator
 
-from config import PROCESSED_DIR, ARTIFACTS_DIR, MAX_DAY
+from config import PROCESSED_DIR, ARTIFACTS_DIR, LANDMARK_DAY, CHURN_WINDOW
 
 OUT = ARTIFACTS_DIR / "churn_window"
 OUT.mkdir(exist_ok=True, parents=True)
@@ -64,10 +52,9 @@ def find_elbow(days: np.ndarray, cdf_vals: np.ndarray) -> tuple[int, int, np.nda
 
 
 def label_stability(baskets: pd.DataFrame, windows: list[int]) -> pd.DataFrame:
-    """For each candidate window, compute event_observed per household, then pairwise agreement."""
+    """For each candidate window, compare snapshot inactivity per household, then pairwise agreement."""
     obs = baskets.groupby("household_key", as_index=False).agg(last_day=("DAY", "max"), n_baskets=("BASKET_ID", "nunique"))
-    obs = obs[obs["n_baskets"] > 1]  # survival analysis uses repeaters only
-    obs["days_since_last"] = MAX_DAY - obs["last_day"]
+    obs["days_since_last"] = LANDMARK_DAY - obs["last_day"]
     labels = {f"event_{w}d": (obs["days_since_last"] > w).astype(int) for w in windows}
     label_df = pd.DataFrame(labels)
 
@@ -86,6 +73,7 @@ def main():
     print("=" * 60)
 
     baskets = pd.read_parquet(PROCESSED_DIR / "baskets.parquet")
+    baskets = baskets[baskets.DAY <= LANDMARK_DAY]
     gaps = compute_gaps(baskets)
     print(f"[gaps] n={len(gaps):,} median={gaps.median():.1f} mean={gaps.mean():.2f} p95={gaps.quantile(0.95):.1f}")
 
@@ -133,16 +121,14 @@ def main():
     candidate_windows = [14, 21, 30, 45, 60]
     agreement, event_rate = label_stability(baskets, candidate_windows)
     agreement.to_csv(OUT / "label_agreement.csv")
-    print(f"\n[event rates by window]")
+    print(f"\n[inactive shares by window]")
     for w, rate in event_rate.items():
-        print(f"  {w:3d}d -> event rate {rate * 100:.2f}% ({'churned' if rate > 0.5 else 'active majority'})")
+        print(f"  {w:3d}d -> inactive share {rate * 100:.2f}% ({'inactive majority' if rate > 0.5 else 'active majority'})")
     print(f"\n[agreement grid]")
     print(agreement.round(3))
 
-    # Chosen window: the candidate closest to the Kneedle elbow.
-    chosen = min(candidate_windows, key=lambda w: abs(w - kneedle_day))
-    print(f"\n[chosen window] {chosen}d (closest candidate to Kneedle={kneedle_day}d)")
-
+    chosen = CHURN_WINDOW
+    print(f"[policy] {chosen}d; compare with the historical elbow, not an optimizer")
     summary = {
         "n_gaps": int(len(gaps)),
         "gap_stats": {
@@ -160,7 +146,7 @@ def main():
         "pct_zero_gaps_raw": pct_zero,
         "elbow_kneedle_day_same_day_collapsed": kneedle_sd,
         "candidate_windows": candidate_windows,
-        "event_rate_by_window": event_rate,
+        "inactive_share_by_window": event_rate,
         "chosen_window_days": chosen,
         "cdf_at_chosen_window": float(np.interp(chosen, days, cdf_vals)),
     }

@@ -17,22 +17,26 @@ principles on small synthetic datasets.
 ## Notebook path
 
 1. [`notebooks/01_what_is_survival_analysis.ipynb`](notebooks/01_what_is_survival_analysis.ipynb)
-   Defines time zero, event, duration, censoring, and Kaplan-Meier from first principles.
+   Work through twelve customer timelines by hand. Compare shortcuts, the KM median, restricted mean active days and an example of delayed entry.
 
 2. [`notebooks/02_kaplan_meier_and_log_rank.ipynb`](notebooks/02_kaplan_meier_and_log_rank.ipynb)
-   Uses a synthetic product-activation story to teach survival curves, cumulative event curves, group comparisons, and log-rank tests.
+   Compare activation paths with Kaplan-Meier and log-rank, bootstrap a difference per 1,000 users, then separate competing voluntary and nonpayment exits.
 
 3. [`notebooks/03_cox_model_driver_analysis.ipynb`](notebooks/03_cox_model_driver_analysis.ipynb)
-   Introduces Cox proportional hazards as driver analysis with a clock, including hazard ratios and persona-level survival curves.
+   Read Cox hazard ratios and persona curves. Interpret an association without promising a causal effect.
 
 4. [`notebooks/04_assumptions_validation_and_leakage.ipynb`](notebooks/04_assumptions_validation_and_leakage.ipynb)
-   Covers held-out validation, proportional-hazards diagnostics, horizon calibration, and a deliberate leakage demonstration.
+   Diagnose proportional hazards and nonlinearities, check horizon calibration, and see how both subtle and blatant future information inflate ranking.
 
 5. [`notebooks/05_end_to_end_retention_project.ipynb`](notebooks/05_end_to_end_retention_project.ipynb)
-   Builds a day-30 landmark retention model with a time-based train/test split and exports a risk scorecard (written to `outputs/`, regenerated on each run).
+   Freeze a day-30 model on October 31, 2024. Grade the later cohort at +150 days, including channel differences. Separate predictions and the answer key in `outputs/retention_risk_scorecard.csv` and `outputs/retention_outcomes.csv`. An extension replays three monthly reviews with changing usage.
 
 6. [`notebooks/06_age_conditioned_forward_survival_scoring.ipynb`](notebooks/06_age_conditioned_forward_survival_scoring.ipynb)
-   Shows why `S(Δ)` from a signup-time model is not a future probability for existing customers, then scores `S(age + Δ) / S(age)` with plots, `lifelines` checks, and a planning scorecard.
+   Rewind to January 1, 2025. Fit with history available then, calculate `S(age + horizon) / S(age)` on a day-30 clock and check against `lifelines`. Show why only 147 of 296 eligible subscribers have enough support for a 180-day projection.
+
+## How to study
+
+Before revealing each worked answer, name the event, the time origin, the last available feature and the decision. For example, on day 30 a customer who has not yet cancelled is eligible for a new forecast, not proof of a successful retention campaign. Use the [plain-English glossary](../SURVIVAL_ANALYSIS_GUIDE.md) and [review checklist](../LESSONS_LEARNED.md).
 
 ## Data
 

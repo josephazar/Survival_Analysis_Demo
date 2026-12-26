@@ -1,41 +1,8 @@
-"""Online Retail II — Stage-1 conversion model.
-
-First-invoice features -> will the customer place a second order within 90 days?
-
-Methodology guarantees:
-    - Fixed 90-day conversion horizon for BOTH train and test labels. Without a
-      fixed horizon, train customers (up to ~24 months of follow-up) and test
-      customers (~3-6 months) would carry incomparable labels, and train labels
-      would use outcomes from after the split cutoff.
-    - Temporal split: every test customer retains >= 90 days of follow-up
-      before the data ends, so no test label is right-censored.
-    - A validation slice carved from train drives XGBoost early stopping,
-      classification-threshold selection (Youden's J), and best-model
-      selection. The test fold is scored exactly once.
-
-Feature set (shared with stage1-conversion-model.ipynb):
-    - Monetary:          first_total_spend_log, first_avg_price, first_max_price,
-                          first_price_range, first_price_std
-    - Basket:            first_num_lines, first_unique_items, first_total_qty,
-                          first_avg_qty, first_qty_per_unique
-    - Temporal:          first_hour, first_day_of_week, first_is_weekend,
-                          first_month, first_is_holiday_season
-    - Geographic:        is_uk, geo_Europe_Major, geo_Europe_Other
-    - Product keywords:  has_christmas, has_gift, has_vintage, has_heart
-    - Diversity:         first_desc_diversity
-    - Concentration:     first_spend_concentration
-
-Temporal split:
-    train : first_purchase <= 2011-06-01
-    test  : 2011-06-01 < first_purchase <= 2011-09-10
-Validation slice: 15% of train (random 85/15, stratified). All models fit on the
-remaining 85% so the validation fold is genuinely held out from fitting.
-"""
+"""Second invoice within 90 elapsed days. Leave time for each cohort's labels to mature."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
-import warnings
 
 import numpy as np
 import pandas as pd
@@ -46,16 +13,15 @@ from sklearn.metrics import (average_precision_score, f1_score,
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBClassifier
 
-warnings.filterwarnings("ignore")
+
 
 ROOT = Path(__file__).resolve().parent
 ART = ROOT / "artifacts"
 ART.mkdir(exist_ok=True)
 DATA_CSV = ROOT.parent.parent / "data" / "online_retail_II.csv"
 
-TRAIN_END = pd.Timestamp("2011-06-01")       # matches notebook cutoff
-TEST_END = pd.Timestamp("2011-09-10")        # must have 90d observation remaining
-VAL_FRACTION = 0.15                          # of training set; early stopping + threshold + model selection
+VAL_START = pd.Timestamp("2010-12-01")
+TEST_START = pd.Timestamp("2011-06-01")
 CONVERSION_WINDOW_DAYS = 90                  # fixed label horizon for all cohorts
 RANDOM_STATE = 42
 
@@ -82,7 +48,7 @@ def load_and_clean():
 
 def build_first_invoice_features(df: pd.DataFrame) -> pd.DataFrame:
     """Extract the 25-feature notebook set from each customer's FIRST invoice."""
-    first_invoice = (df.sort_values("InvoiceDate")
+    first_invoice = (df.sort_values(["InvoiceDate", "Invoice"])
                        .groupby("Customer ID")["Invoice"].first()
                        .rename("first_invoice"))
     first_df = df.merge(first_invoice.reset_index(), on="Customer ID")
@@ -158,9 +124,20 @@ def build_label(df: pd.DataFrame, observation_end: pd.Timestamp,
     # Everyone must have the full window of follow-up, or a "no conversion"
     # label could just mean "not observed long enough".
     agg = agg[agg["obs_days"] >= conversion_window_days].copy()
-    days_to_second = (agg["second_date"] - agg["first_date"]).dt.days
+    days_to_second = (agg["second_date"] - agg["first_date"]) / pd.Timedelta(days=1)
     agg["label"] = (days_to_second <= conversion_window_days).fillna(False).astype(int)
     return agg[["Customer ID", "first_date", "n_invoices", "obs_days", "label"]]
+
+
+def mature_split(data):
+    first = data["first_date"]
+    ready = first + pd.Timedelta(days=CONVERSION_WINDOW_DAYS)
+    train = data[ready < VAL_START]
+    val = data[(first >= VAL_START) & (ready < TEST_START)]
+    test = data[first >= TEST_START]
+    assert ready.loc[train.index].max() < first.loc[val.index].min()
+    assert ready.loc[val.index].max() < first.loc[test.index].min()
+    return train, val, test
 
 
 def main():
@@ -169,25 +146,15 @@ def main():
     print("=" * 64)
 
     df = load_and_clean()
-    obs_end = df["InvoiceDate"].max().normalize() + pd.Timedelta(days=1)
+    obs_end = df["InvoiceDate"].max()
     labels = build_label(df, obs_end)
     feats = build_first_invoice_features(df)
 
     data = labels.merge(feats.drop(columns=["first_date"]), on="Customer ID", how="inner")
     print(f"[data] {len(data)} customers, label mean = {data['label'].mean():.3f}")
 
-    # Temporal split: train <= 2011-06-01, test in (2011-06-01, 2011-09-10]
-    train_full = data[data["first_date"] <= TRAIN_END].copy()
-    test = data[(data["first_date"] > TRAIN_END) & (data["first_date"] <= TEST_END)].copy()
-
-    # Carve a validation slice from TRAIN ONLY. All models fit on the remaining
-    # 85%, so validation stays out of fitting and can be reused for early
-    # stopping, threshold selection, and model selection.
-    from sklearn.model_selection import train_test_split as _tts
-    train, val = _tts(train_full, test_size=VAL_FRACTION, random_state=RANDOM_STATE,
-                       stratify=train_full["label"])
-    print(f"[split] train_full={len(train_full)} -> train={len(train)}  val={len(val)}   test={len(test)}")
-    print(f"[split rates] train={train['label'].mean():.3f}  val={val['label'].mean():.3f}  test={test['label'].mean():.3f}")
+    train, val, test = mature_split(data)
+    print(f"Customers: train={len(train)}, validation={len(val)}, test={len(test)}")
 
     feat_cols = [c for c in feats.columns if c not in ("Customer ID", "first_date")]
     X_train, y_train = train[feat_cols], train["label"]
@@ -253,13 +220,12 @@ def main():
 
     with open(ART / "online_retail_stage1_metrics.json", "w") as fh:
         json.dump({
-            "train_end": str(TRAIN_END.date()),
-            "test_end": str(TEST_END.date()),
-            "train_full_size": int(len(train_full)),
+            "val_start": str(VAL_START.date()),
+            "test_start": str(TEST_START.date()),
             "train_size": int(len(train)),
             "val_size": int(len(val)),
             "test_size": int(len(test)),
-            "train_label_rate": float(train_full["label"].mean()),
+            "train_label_rate": float(train["label"].mean()),
             "val_label_rate": float(val["label"].mean()),
             "test_label_rate": float(test["label"].mean()),
             "feature_set": sorted(feat_cols),
@@ -267,11 +233,7 @@ def main():
             "conversion_window_days": CONVERSION_WINDOW_DAYS,
             "results": results,
             "best_model_by_val_auc": best,
-            "methodology_note": ("Fixed 90-day conversion horizon for all cohorts; "
-                                 "temporal split (train <= 2011-06-01, test in "
-                                 "(2011-06-01, 2011-09-10]); all models fit on 85% of "
-                                 "train; validation drives early stopping, Youden "
-                                 "threshold, and model selection; test scored once."),
+            "methodology_note": "90-day labels mature before the next cohort starts.",
         }, fh, indent=2)
 
 

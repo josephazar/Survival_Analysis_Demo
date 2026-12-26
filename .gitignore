@@ -36,3 +36,4 @@ btyd_analysis/pymc_api_notes.txt
 
 # survival-analysis-intro regenerated outputs
 survival-analysis-intro/outputs/
+build_intro_materials.py

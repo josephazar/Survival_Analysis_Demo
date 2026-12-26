@@ -11,7 +11,6 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import json
 import warnings
-warnings.filterwarnings('ignore')
 from pathlib import Path
 from scipy.stats import pearsonr, spearmanr, ks_2samp
 from sklearn.metrics import mean_absolute_error, mean_squared_error
@@ -77,7 +76,7 @@ pymc_bgf_mcmc = pymc_results['bgf_params_mcmc']
 pymc_bgf_map = pymc_results['bgf_params_map']
 
 # Note: 03_pymc_analysis.py overrides PyMC-Marketing's default hierarchical
-# (phi_dropout/kappa_dropout) parameterization with flat HalfNormal priors on
+# (phi_dropout/kappa_dropout) parameterization with independent HalfNormal priors on
 # a, b, alpha, r — so both libraries fit the same four parameters and the
 # comparison below is direct.
 print(f"{'Parameter':<12} {'Lifetimes (MLE)':<20} {'PyMC MAP':<20} {'PyMC MCMC (mean)':<20}")
@@ -192,9 +191,9 @@ ks_pp, p_pp = ks_2samp(merged_all['predicted_purchases_180d'], merged_all['pymc_
 ks_pa, p_pa = ks_2samp(merged_all['p_alive'], merged_all['pymc_p_alive_mean'])
 ks_clv, p_clv = ks_2samp(merged['clv_6m'], merged['pymc_clv_6m_mean'])
 
-print(f"Predicted Purchases: KS={ks_pp:.4f}, p={p_pp:.6f}")
-print(f"P(Alive):            KS={ks_pa:.4f}, p={p_pa:.6f}")
-print(f"CLV:                 KS={ks_clv:.4f}, p={p_clv:.6f}")
+print(f"Predicted Purchases: KS={ks_pp:.4f}")
+print(f"P(Alive):            KS={ks_pa:.4f}")
+print(f"CLV:                 KS={ks_clv:.4f}")
 
 # --- Ranking Agreement ---
 print("\n--- Ranking Agreement (Top 50 Customers) ---")
@@ -400,7 +399,7 @@ fig.suptitle('Segment-Level Agreement', fontsize=16, fontweight='bold')
 # By frequency bucket
 merged_all['freq_bucket'] = pd.cut(merged_all['frequency'], bins=[-1, 0, 2, 5, 10, 20, 300], 
                                     labels=['0', '1-2', '3-5', '6-10', '11-20', '20+'])
-seg = merged_all.groupby('freq_bucket').agg(
+seg = merged_all.groupby('freq_bucket', observed=True).agg(
     lt_pp=('predicted_purchases_180d', 'mean'),
     pymc_pp=('pymc_predicted_purchases_180d_mean', 'mean'),
     lt_pa=('p_alive', 'mean'),
@@ -475,10 +474,10 @@ comparison_summary = {
         'top100_overlap': overlap100,
         'rank_spearman': rank_corr,
     },
-    'ks_tests': {
-        'pp_ks': ks_pp, 'pp_p': p_pp,
-        'pa_ks': ks_pa, 'pa_p': p_pa,
-        'clv_ks': ks_clv, 'clv_p': p_clv,
+    'descriptive_ks_distances': {
+        'pp_ks': ks_pp,
+        'pa_ks': ks_pa,
+        'clv_ks': ks_clv,
     }
 }
 
